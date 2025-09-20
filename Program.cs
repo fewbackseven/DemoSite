@@ -68,7 +68,7 @@ builder.Services.AddSingleton(sp =>
 {
     var dbName = builder.Configuration["Mongo:Database"] ?? "user_management";
     var client = sp.GetRequiredService<IMongoClient>();
-    
+
     return client.GetDatabase(dbName);
 });
 
@@ -119,15 +119,15 @@ builder.Services.AddAuthorization();
 var app = builder.Build();
 
 // Middleware pipeline
-if (app.Environment.IsDevelopment())
-{
-    app.UseSwagger();
-    app.UseSwaggerUI();
-}
+//if (app.Environment.IsDevelopment())
+//{
+app.UseSwagger();
+app.UseSwaggerUI();
+//}
 
 app.UseCors("AllowFrontend");
 
-app.UseHttpsRedirection();
+//app.UseHttpsRedirection();
 app.UseAuthentication();
 app.UseAuthorization();
 

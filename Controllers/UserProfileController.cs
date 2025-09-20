@@ -60,6 +60,8 @@ namespace DemoSite.Controllers
             if (existing == null) return NotFound();
 
             userProfile.Id = existing.Id;
+            userProfile.Email = existing.Email;
+            userProfile.UserName = existing.UserName;
             userProfile.CreatedAtUtc = existing.CreatedAtUtc;
             userProfile.UpdatedAtUtc = DateTime.UtcNow;
 
