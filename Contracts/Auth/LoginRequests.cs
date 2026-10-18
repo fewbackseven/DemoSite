@@ -1,8 +1,13 @@
-﻿namespace DemoSite.Contracts.Auth
+﻿using System.ComponentModel.DataAnnotations;
+
+namespace DemoSite.Contracts.Auth
 {
-    public record LoginRequests
+    public sealed record LoginRequests
     {
-        public string Email { get; set; }
-        public string Password { get; set; }
+        [Required, EmailAddress, StringLength(254)]
+        public string Email { get; init; } = string.Empty;
+
+        [Required]
+        public string Password { get; init; } = string.Empty;
     }
 }

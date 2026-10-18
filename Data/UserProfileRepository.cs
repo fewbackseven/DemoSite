@@ -18,10 +18,9 @@ namespace DemoSite.Data
             return user;
         }
 
-        public async Task<UserProfile?> GetByIdAsync(string id, CancellationToken ct = default)
+        public async Task<UserProfile?> GetByIdAsync(Guid id, CancellationToken ct = default)
         {
-            var guid = Guid.Parse(id);
-            return await _profiles.Find(p => p.Id == guid).FirstOrDefaultAsync(ct);
+            return await _profiles.Find(p => p.Id == id).FirstOrDefaultAsync(ct);
         }
 
         public async Task<UserProfile?> GetByEmailAsync(string email, CancellationToken ct = default)
@@ -33,13 +32,12 @@ namespace DemoSite.Data
         {
             var filter = Builders<UserProfile>.Filter.Eq(p => p.Id, user.Id);
             var result = await _profiles.ReplaceOneAsync(filter, user, cancellationToken: ct);
-            return result.IsAcknowledged ? user : null;
+            return result.IsAcknowledged && result.MatchedCount == 1 ? user : null;
         }
 
-        public async Task<bool> DeleteAsync(string id, CancellationToken ct = default)
+        public async Task<bool> DeleteAsync(Guid id, CancellationToken ct = default)
         {
-            var guid = Guid.Parse(id);
-            var result = await _profiles.DeleteOneAsync(p => p.Id == guid, ct);
+            var result = await _profiles.DeleteOneAsync(p => p.Id == id, ct);
             return result.DeletedCount > 0;
         }
     }

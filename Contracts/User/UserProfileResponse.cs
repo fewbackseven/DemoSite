@@ -18,9 +18,6 @@
         public string PostalCode { get; set; }
         public string Country { get; set; }
 
-        public string AadhaarNumber { get; set; }
-        public string PANNumber { get; set; }
-
         public string ProfilePictureUrl { get; set; }
         public string TimeZone { get; set; }
         public string LanguagePreference { get; set; }

@@ -2,7 +2,6 @@
 using DemoSite.Domain.Entities;
 using DemoSite.Security;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Identity.Data;
 using Microsoft.AspNetCore.Mvc;
 using System.Security.Claims;
 using DemoSite.Contracts.Auth;
@@ -18,36 +17,80 @@ namespace DemoSite.Controllers
         private readonly ITokenService _tokens;
         private readonly IRefreshTokenRepository _refreshTokens;
         private readonly IUserProfileRepository _userProfileRepository;
+        private readonly IPasswordDecryptionService _passwordDecryption;
+        private readonly IWebHostEnvironment _environment;
+        private readonly ILogger<AuthController> _logger;
 
-        public AuthController(IUserRepository users, ITokenService tokens, IRefreshTokenRepository refreshTokens, IUserProfileRepository userProfileRepository)
+        private const string RefreshCookieName = "refresh_token";
+
+        public AuthController(
+            IUserRepository users,
+            ITokenService tokens,
+            IRefreshTokenRepository refreshTokens,
+            IUserProfileRepository userProfileRepository,
+            IPasswordDecryptionService passwordDecryption,
+            IWebHostEnvironment environment,
+            ILogger<AuthController> logger)
         {
             _users = users;
             _tokens = tokens;
             _refreshTokens = refreshTokens;
             _userProfileRepository = userProfileRepository;
+            _passwordDecryption = passwordDecryption;
+            _environment = environment;
+            _logger = logger;
         }
 
         [HttpPost("register")]
         [AllowAnonymous]
         public async Task<ActionResult<AuthResponse>> Register([FromBody] RegisterRequests req, CancellationToken ct)
         {
-            if (string.IsNullOrWhiteSpace(req.Email) ||
-                string.IsNullOrWhiteSpace(req.UserName) ||
-                string.IsNullOrWhiteSpace(req.Password))
-                return BadRequest("Email, UserName and Password are required.");
+            string password;
+            try
+            {
+                password = _passwordDecryption.Decrypt(req.Password);
+            }
+            catch (PasswordDecryptionException ex)
+            {
+                _logger.LogWarning("Registration failed for request {RequestId}: encrypted password could not be decrypted. {Reason}",
+                    HttpContext.TraceIdentifier, ex.Message);
+                return BadRequest(ex.Message);
+            }
+
+            if (string.IsNullOrWhiteSpace(req.Email) || string.IsNullOrWhiteSpace(req.UserName))
+            {
+                _logger.LogWarning("Registration failed for request {RequestId}: email or username was missing.",
+                    HttpContext.TraceIdentifier);
+                return BadRequest("Email and username are required.");
+            }
+
+            if (password.Length < 12 || password.Length > 128)
+            {
+                _logger.LogWarning("Registration failed for request {RequestId}: password did not meet the 12 to 128 character requirement.",
+                    HttpContext.TraceIdentifier);
+                return BadRequest("Password must be between 12 and 128 characters.");
+            }
 
             if (await _users.EmailExistsAsync(req.Email, ct))
+            {
+                _logger.LogWarning("Registration failed for request {RequestId}: email is already in use.",
+                    HttpContext.TraceIdentifier);
                 return Conflict("Email already in use.");
+            }
 
             if (await _users.UserNameExistsAsync(req.UserName, ct))
+            {
+                _logger.LogWarning("Registration failed for request {RequestId}: username is already in use.",
+                    HttpContext.TraceIdentifier);
                 return Conflict("UserName already in use.");
+            }
 
             var user = new User
             {
                 Id = Guid.NewGuid(),
                 Email = req.Email.Trim(),
                 UserName = req.UserName.Trim(),
-                PasswordHash = Hashing.HashPassword(req.Password),
+                PasswordHash = Hashing.HashPassword(password),
                 Roles = ["User"],
                 CreatedAtUtc = DateTime.UtcNow
             };
@@ -64,7 +107,7 @@ namespace DemoSite.Controllers
                 UpdatedAtUtc = DateTime.UtcNow
             };
 
-            await _userProfileRepository.CreateAsync(profile);
+            await _userProfileRepository.CreateAsync(profile, ct);
 
             var (accessToken, accessExpiresAtUtc) = _tokens.GenerateAccessToken(user);
             var (rawRefreshToken, refreshExpiresAtUtc) = _tokens.GenerateRawRefreshToken();
@@ -75,33 +118,50 @@ namespace DemoSite.Controllers
             var refreshToken = _tokens.GenerateRefreshToken(user.Id.ToString(), rawRefreshToken, refreshExpiresAtUtc, device, ipAddress);
             await _refreshTokens.CreateAsync(refreshToken, ct);
 
-            return Ok(new AuthResponse(accessToken, accessExpiresAtUtc, rawRefreshToken, refreshExpiresAtUtc));
+            SetRefreshCookie(rawRefreshToken, refreshExpiresAtUtc);
+            _logger.LogInformation("User registered with user ID {UserId}", user.Id);
+            return Ok(new AuthResponse(accessToken, accessExpiresAtUtc));
         }
 
         [HttpPost("login")]
         [AllowAnonymous]
         public async Task<ActionResult<AuthResponse>> Login([FromBody] LoginRequests req, CancellationToken ct)
         {
-            // 1. Input Validation
-            if (string.IsNullOrWhiteSpace(req.Email) || string.IsNullOrWhiteSpace(req.Password))
+            string password;
+            try
             {
-                // Return a generic error message to prevent leaking user information.
+                password = _passwordDecryption.Decrypt(req.Password);
+            }
+            catch (PasswordDecryptionException ex)
+            {
+                _logger.LogWarning("Login failed for request {RequestId}: encrypted password could not be decrypted. {Reason}",
+                    HttpContext.TraceIdentifier, ex.Message);
+                return BadRequest(ex.Message);
+            }
+
+            // 1. Input Validation
+            if (string.IsNullOrWhiteSpace(req.Email) || string.IsNullOrWhiteSpace(password))
+            {
+                _logger.LogWarning("Login failed for request {RequestId}: email or password was missing.",
+                    HttpContext.TraceIdentifier);
                 return Unauthorized("Invalid credentials.");
             }
 
             // 2. Retrieve User from Database
-            var user = await _users.GetByEmailAsync(req.Email, ct);
+           var user = await _users.GetByEmailAsync(req.Email, ct);
             if (user == null)
             {
-                // Return a generic error message for security.
+                _logger.LogWarning("Login failed for request {RequestId}: no account matched the submitted email.",
+                    HttpContext.TraceIdentifier);
                 return Unauthorized("Invalid credentials.");
             }
 
             // 3. Verify Password Hash
             // Use the BCrypt.Net.Next library's Verify method to compare the plain text password with the stored hash.
-            if (!Hashing.VerifyPassword(req.Password, user.PasswordHash))
+            if (!Hashing.VerifyPassword(password, user.PasswordHash))
             {
-                // Return a generic error message.
+                _logger.LogWarning("Login failed for request {RequestId}: password verification failed.",
+                    HttpContext.TraceIdentifier);
                 return Unauthorized("Invalid credentials.");
             }
 
@@ -115,15 +175,29 @@ namespace DemoSite.Controllers
             var refreshToken = _tokens.GenerateRefreshToken(user.Id.ToString(), rawRefreshToken, refreshExpiresAtUtc, device, ipAddress);
             await _refreshTokens.CreateAsync(refreshToken, ct);
 
-            return Ok(new AuthResponse(accessToken, accessExpiresAtUtc, rawRefreshToken, refreshExpiresAtUtc));
+            SetRefreshCookie(rawRefreshToken, refreshExpiresAtUtc);
+            _logger.LogInformation("User logged in with user ID {UserId}", user.Id);
+            return Ok(new AuthResponse(accessToken, accessExpiresAtUtc));
+        }
+
+        [HttpGet("public-key")]
+        [AllowAnonymous]
+        public ActionResult<string> PublicKey()
+        {
+            return Content(_passwordDecryption.GetPublicKeyPem(), "text/plain");
         }
 
 
-
         [HttpPost("refresh")]
-        public async Task<IActionResult> RefreshToken([FromBody] RefreshRequest request, CancellationToken ct)
+        public async Task<IActionResult> RefreshToken(CancellationToken ct)
         {
-            var tokenHash = Hashing.Sha256(request.RefreshToken);
+            if (!Request.Cookies.TryGetValue(RefreshCookieName, out var rawRefreshToken) ||
+                string.IsNullOrWhiteSpace(rawRefreshToken))
+            {
+                return Unauthorized("Refresh token is required.");
+            }
+
+            var tokenHash = Hashing.Sha256(rawRefreshToken);
             var existingToken = await _refreshTokens.GetByTokenHashAsync(tokenHash, ct);
 
             if (existingToken == null || existingToken.ExpiresAtUtc < DateTime.UtcNow || existingToken.RevokedAtUtc != null)
@@ -142,27 +216,39 @@ namespace DemoSite.Controllers
             await _refreshTokens.CreateAsync(newRefreshToken, ct);
 
             var user = await _users.GetByIdAsync(existingToken.UserId, ct);
+            if (user is null)
+                return Unauthorized("Invalid refresh token.");
 
-            string accessToken = String.Empty;
-            DateTime accessExpiresAtUtc = DateTime.MinValue;
+            var (accessToken, accessExpiresAtUtc) = _tokens.GenerateAccessToken(user);
+            SetRefreshCookie(rawToken, expiresAtUtc);
+            _logger.LogInformation("Refresh token rotated for user ID {UserId}", existingToken.UserId);
 
-            if (user != null)
-                 (accessToken, accessExpiresAtUtc) = _tokens.GenerateAccessToken(user);
-
-            return Ok(new AuthResponse(accessToken, accessExpiresAtUtc, rawToken, expiresAtUtc));
+            return Ok(new AuthResponse(accessToken, accessExpiresAtUtc));
         }
 
         [HttpPost("logout")]
-        public async Task<IActionResult> Logout([FromBody] LogoutRequest request, CancellationToken ct)
+        public async Task<IActionResult> Logout(CancellationToken ct)
         {
-            var tokenHash = Hashing.Sha256(request.RefreshToken);
-            var existingToken = await _refreshTokens.GetByTokenHashAsync(tokenHash, ct);
+            if (Request.Cookies.TryGetValue(RefreshCookieName, out var rawRefreshToken) &&
+                !string.IsNullOrWhiteSpace(rawRefreshToken))
+            {
+                var tokenHash = Hashing.Sha256(rawRefreshToken);
+                var existingToken = await _refreshTokens.GetByTokenHashAsync(tokenHash, ct);
 
-            if (existingToken == null || existingToken.RevokedAtUtc != null)
-                return Ok(); // Already revoked or doesn't exist — treat as success for security
+                if (existingToken is not null && existingToken.RevokedAtUtc is null)
+                {
+                    existingToken.RevokedAtUtc = DateTime.UtcNow;
+                    await _refreshTokens.UpdateAsync(existingToken, ct);
+                }
+            }
 
-            existingToken.RevokedAtUtc = DateTime.UtcNow;
-            await _refreshTokens.UpdateAsync(existingToken, ct);
+            Response.Cookies.Delete(RefreshCookieName, new CookieOptions
+            {
+                HttpOnly = true,
+                Secure = IsSecureCookie,
+                SameSite = SameSiteMode.None,
+                Path = "/api/auth"
+            });
 
             return Ok();
         }
@@ -176,7 +262,28 @@ namespace DemoSite.Controllers
                 return Unauthorized();
 
             await _refreshTokens.DeleteAllForUserAsync(userId, ct);
+            Response.Cookies.Delete(RefreshCookieName, new CookieOptions
+            {
+                HttpOnly = true,
+                Secure = IsSecureCookie,
+                SameSite = SameSiteMode.None,
+                Path = "/api/auth"
+            });
             return Ok();
+        }
+
+        private bool IsSecureCookie => !_environment.IsDevelopment() || Request.IsHttps;
+
+        private void SetRefreshCookie(string token, DateTime expiresAtUtc)
+        {
+            Response.Cookies.Append(RefreshCookieName, token, new CookieOptions
+            {
+                HttpOnly = true,
+                Secure = IsSecureCookie,
+                SameSite = SameSiteMode.None,
+                Expires = new DateTimeOffset(expiresAtUtc),
+                Path = "/api/auth"
+            });
         }
 
     }

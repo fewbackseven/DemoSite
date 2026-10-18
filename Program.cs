@@ -51,9 +51,10 @@ builder.Services.AddCors(options =>
 {
     options.AddPolicy("AllowFrontend", policy =>
     {
-        policy.WithOrigins("http://localhost:3000") // React dev server
+        policy.WithOrigins("https://localhost:3000")
             .AllowAnyHeader()
-            .AllowAnyMethod();
+            .AllowAnyMethod()
+            .AllowCredentials();
     });
 });
 
@@ -75,6 +76,8 @@ builder.Services.AddSingleton(sp =>
 
 // Bind Jwt options for TokenService (required because TokenService uses IOptions<JwtOptions>)
 builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection("Jwt"));
+builder.Services.Configure<AuthEncryptionOptions>(builder.Configuration.GetSection(AuthEncryptionOptions.SectionName));
+builder.Services.AddSingleton<IPasswordDecryptionService, RsaPasswordDecryptionService>();
 
 // Register TokenService
 builder.Services.AddSingleton<ITokenService, TokenService>();
@@ -127,7 +130,7 @@ app.UseSwaggerUI();
 
 app.UseCors("AllowFrontend");
 
-//app.UseHttpsRedirection();
+app.UseHttpsRedirection();
 app.UseAuthentication();
 app.UseAuthorization();
 

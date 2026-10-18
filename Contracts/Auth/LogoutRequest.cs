@@ -1,7 +1,4 @@
 ﻿namespace DemoSite.Contracts.Auth
 {
-    public class LogoutRequest
-    {
-        public string RefreshToken { get; set; } = null!;
-    }
+    public sealed class LogoutRequest { }
 }
