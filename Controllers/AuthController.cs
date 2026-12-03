@@ -3,6 +3,7 @@ using DemoSite.Domain.Entities;
 using DemoSite.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using System.Security.Claims;
 using DemoSite.Contracts.Auth;
 
@@ -43,6 +44,7 @@ namespace DemoSite.Controllers
 
         [HttpPost("register")]
         [AllowAnonymous]
+        [EnableRateLimiting("register")]
         public async Task<ActionResult<AuthResponse>> Register([FromBody] RegisterRequests req, CancellationToken ct)
         {
             string password;
@@ -125,6 +127,7 @@ namespace DemoSite.Controllers
 
         [HttpPost("login")]
         [AllowAnonymous]
+        [EnableRateLimiting("login")]
         public async Task<ActionResult<AuthResponse>> Login([FromBody] LoginRequests req, CancellationToken ct)
         {
             string password;
@@ -199,25 +202,22 @@ namespace DemoSite.Controllers
 
             var tokenHash = Hashing.Sha256(rawRefreshToken);
             var existingToken = await _refreshTokens.GetByTokenHashAsync(tokenHash, ct);
+            var now = DateTime.UtcNow;
 
-            if (existingToken == null || existingToken.ExpiresAtUtc < DateTime.UtcNow || existingToken.RevokedAtUtc != null)
+            if (existingToken == null || existingToken.ExpiresAtUtc <= now || existingToken.RevokedAtUtc != null)
                 return Unauthorized("Invalid or expired refresh token.");
+
+            var user = await _users.GetByIdAsync(existingToken.UserId, ct);
+            if (user is null)
+                return Unauthorized("Invalid refresh token.");
 
             var (rawToken, expiresAtUtc) = _tokens.GenerateRawRefreshToken();
             var device = Request.Headers["User-Agent"].ToString();
             var ipAddress = HttpContext.Connection.RemoteIpAddress?.ToString();
 
             var newRefreshToken = _tokens.GenerateRefreshToken(existingToken.UserId, rawToken, expiresAtUtc, device, ipAddress);
-
-            existingToken.RevokedAtUtc = DateTime.UtcNow;
-            existingToken.ReplacedByTokenId = newRefreshToken.Id.ToString();
-
-            await _refreshTokens.UpdateAsync(existingToken, ct);
-            await _refreshTokens.CreateAsync(newRefreshToken, ct);
-
-            var user = await _users.GetByIdAsync(existingToken.UserId, ct);
-            if (user is null)
-                return Unauthorized("Invalid refresh token.");
+            if (!await _refreshTokens.RotateAsync(tokenHash, newRefreshToken, ct))
+                return Unauthorized("Invalid or expired refresh token.");
 
             var (accessToken, accessExpiresAtUtc) = _tokens.GenerateAccessToken(user);
             SetRefreshCookie(rawToken, expiresAtUtc);
