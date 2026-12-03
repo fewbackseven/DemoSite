@@ -8,12 +8,40 @@ using Microsoft.OpenApi.Models;
 using MongoDB.Driver;
 using System.Security.Claims;
 using System.Text;
+using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
 // Add services to the container
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
+
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
+    options.AddPolicy("login", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 30,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+
+    options.AddPolicy("register", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 20,
+                Window = TimeSpan.FromHours(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+});
 
 // Swagger with JWT support
 builder.Services.AddSwaggerGen(c =>
@@ -121,16 +149,24 @@ builder.Services.AddAuthorization();
 
 var app = builder.Build();
 
-// Middleware pipeline
-//if (app.Environment.IsDevelopment())
-//{
-app.UseSwagger();
-app.UseSwaggerUI();
-//}
+using (var scope = app.Services.CreateScope())
+{
+    var refreshTokens = scope.ServiceProvider.GetRequiredService<IRefreshTokenRepository>();
+    await refreshTokens.EnsureIndexesAsync();
+}
 
+// Middleware pipeline
+if (app.Environment.IsDevelopment())
+{
+    app.UseSwagger();
+    app.UseSwaggerUI();
+}
+
+app.UseRouting();
 app.UseCors("AllowFrontend");
 
 app.UseHttpsRedirection();
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 
@@ -139,23 +175,6 @@ app.MapControllers();
 // Quick health check
 app.MapGet("/health", () => Results.Ok(new { status = "ok", timeUtc = DateTime.UtcNow }))
    .AllowAnonymous();
-
-//app.MapPost("/dev-token", ([FromServices] ITokenService tokens) =>
-//    {
-//        // Minimal user shape your TokenService expects
-//        var user = new User
-//        {
-//            Id = Guid.NewGuid(),
-//            UserName = "alice",
-//            Email = "alice@example.com",
-//            Roles = new List<string>() { "User" }
-//        };
-
-//        var (access, exp) = tokens.GenerateAccessToken(user);
-//        return Results.Ok(new { accessToken = access, expiresAtUtc = exp });
-//    })
-//    .AllowAnonymous();
-
 
 // ...
 app.MapGet("/whoami", [Microsoft.AspNetCore.Authorization.Authorize] (ClaimsPrincipal user) =>
