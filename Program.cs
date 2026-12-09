@@ -112,6 +112,7 @@ builder.Services.AddSingleton<ITokenService, TokenService>();
 builder.Services.AddScoped<IUserRepository, UserRepository>();
 builder.Services.AddScoped<IRefreshTokenRepository, RefreshTokenRepository>();
 builder.Services.AddScoped<IUserProfileRepository, UserProfileRepository>();
+builder.Services.AddScoped<ILocationRepository, LocationRepository>();
 builder.Services.AddHostedService<TokenCleanupService>();
 
 // JWT Authentication
@@ -153,6 +154,8 @@ using (var scope = app.Services.CreateScope())
 {
     var refreshTokens = scope.ServiceProvider.GetRequiredService<IRefreshTokenRepository>();
     await refreshTokens.EnsureIndexesAsync();
+    var locations = scope.ServiceProvider.GetRequiredService<ILocationRepository>();
+    await locations.EnsureIndexesAsync();
 }
 
 // Middleware pipeline
