@@ -65,5 +65,5 @@ jobs:
 
           ssh_args=(-i "$RUNNER_TEMP/vps_deploy_key" -p "$VPS_PORT" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$RUNNER_TEMP/vps_known_hosts")
           ssh "${ssh_args[@]}" "$VPS_USER@$VPS_HOST" "mkdir -p -- '$VPS_DEPLOY_PATH'"
-          rsync -az --exclude='appsettings.json' --exclude='appsettings.*.json' -e "ssh -i $RUNNER_TEMP/vps_deploy_key -p $VPS_PORT -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/vps_known_hosts" publish/ "$VPS_USER@$VPS_HOST:$VPS_DEPLOY_PATH/"
+          rsync -az --no-perms --no-owner --no-group --exclude='appsettings.json' --exclude='appsettings.*.json' -e "ssh -i $RUNNER_TEMP/vps_deploy_key -p $VPS_PORT -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/vps_known_hosts" publish/ "$VPS_USER@$VPS_HOST:$VPS_DEPLOY_PATH/"
           ssh "${ssh_args[@]}" "$VPS_USER@$VPS_HOST" "sudo -n systemctl restart '$VPS_SERVICE_NAME'"
