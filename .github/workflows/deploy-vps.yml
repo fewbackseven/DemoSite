@@ -1,0 +1,69 @@
+name: Build and deploy to VPS
+
+on:
+  push:
+    branches:
+      - special-funicular
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vps-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/special-funicular'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Publish application
+        run: dotnet publish DemoSite.csproj --configuration Release --runtime linux-x64 --self-contained false --output publish
+
+      - name: Configure SSH
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$VPS_SSH_KEY" || { echo "::error::VPS_SSH_KEY secret is required"; exit 1; }
+          test -n "$VPS_KNOWN_HOSTS" || { echo "::error::VPS_KNOWN_HOSTS secret is required"; exit 1; }
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$VPS_SSH_KEY" > "$RUNNER_TEMP/vps_deploy_key"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$RUNNER_TEMP/vps_known_hosts"
+          chmod 600 "$RUNNER_TEMP/vps_deploy_key" "$RUNNER_TEMP/vps_known_hosts"
+
+      - name: Deploy and restart service
+        env:
+          VPS_HOST: 95.135.166.15
+          VPS_USER: deploy
+          VPS_PORT: "22"
+          VPS_DEPLOY_PATH: /opt/webapp/releases/20261017T1003Z
+          VPS_SERVICE_NAME: webapp
+        run: |
+          set -euo pipefail
+          [[ "$VPS_PORT" =~ ^[0-9]+$ ]] || { echo "::error::VPS_PORT must be numeric"; exit 1; }
+          [[ "$VPS_DEPLOY_PATH" =~ ^/[A-Za-z0-9_./-]+$ && "$VPS_DEPLOY_PATH" != "/" && "$VPS_DEPLOY_PATH" != *".."* ]] || {
+            echo "::error::VPS_DEPLOY_PATH must be an absolute, non-root path without parent-directory segments"
+            exit 1
+          }
+          [[ "$VPS_SERVICE_NAME" =~ ^[A-Za-z0-9_.@-]+$ ]] || {
+            echo "::error::VPS_SERVICE_NAME contains unsupported characters"
+            exit 1
+          }
+
+          ssh_args=(-i "$RUNNER_TEMP/vps_deploy_key" -p "$VPS_PORT" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$RUNNER_TEMP/vps_known_hosts")
+          ssh "${ssh_args[@]}" "$VPS_USER@$VPS_HOST" "mkdir -p -- '$VPS_DEPLOY_PATH'"
+          rsync -az --no-perms --no-owner --no-group --exclude='appsettings.json' --exclude='appsettings.*.json' -e "ssh -i $RUNNER_TEMP/vps_deploy_key -p $VPS_PORT -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/vps_known_hosts" publish/ "$VPS_USER@$VPS_HOST:$VPS_DEPLOY_PATH/"
+          ssh "${ssh_args[@]}" "$VPS_USER@$VPS_HOST" "sudo -n systemctl restart '$VPS_SERVICE_NAME'"
